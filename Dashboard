@@ -1,0 +1,547 @@
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import numpy as np
+import time
+import google.generativeai as genai
+
+# ==========================================
+# 1. SYSTEM CONFIGURATION & API SECURITY
+# ==========================================
+# 🔒 KEY: Using your validated key
+API_KEY = "AIzaSyCdonxVj2faCgV60vKBwmE2AKYyRxVwqwU"
+
+# --- SMART AI CONNECTION ENGINE ---
+def configure_ai():
+    try:
+        genai.configure(api_key=API_KEY)
+        
+        # Priority List (Newest to Legacy)
+        models_to_test = [
+            "gemini-2.5-flash", 
+            "gemini-2.0-flash", 
+            "gemini-flash-latest",
+            "gemini-pro-latest",
+            "gemini-1.5-flash"
+        ]
+        
+        for model_name in models_to_test:
+            try:
+                model = genai.GenerativeModel(model_name)
+                model.generate_content("Ping") 
+                return model, f"{model_name}"
+            except Exception:
+                continue 
+        
+        return None, "No compatible model found"
+    except Exception as e:
+        return None, f"Connection Error: {str(e)}"
+
+# Initialize AI on app startup
+ai_model, ai_status = configure_ai()
+
+# ==========================================
+# 2. UI/UX DESIGN & THEME
+# ==========================================
+st.set_page_config(
+    page_title="Industrial Energy Consumption Optimization", # <--- UPDATED TITLE
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="collapsed"
+)
+
+# --- ADVANCED INDUSTRIAL CSS ---
+st.markdown("""
+<style>
+    /* MAIN BACKGROUND */
+    .stApp {
+        background-color: #0b0f19;
+        background-image: linear-gradient(rgba(0,0,0,0.85), rgba(0,0,0,0.95)),
+                          url('https://images.unsplash.com/photo-1518770660439-4636190af475?q=80&w=2070');
+        background-size: cover;
+        background-attachment: fixed;
+    }
+    
+    /* TYPOGRAPHY */
+    h1, h2, h3, h4 { 
+        color: #E0E0E0 !important; 
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+        text-transform: uppercase; 
+        font-weight: 700; 
+        letter-spacing: 1.2px;
+    }
+    
+    /* LOGIN PORTAL */
+    .login-container { 
+        border: 1px solid #00FFC2; 
+        padding: 50px; 
+        background: rgba(15, 20, 30, 0.9); 
+        border-radius: 20px; 
+        box-shadow: 0 0 30px rgba(0, 255, 194, 0.15);
+        backdrop-filter: blur(10px);
+    }
+    
+    /* METRIC CARDS */
+    div[data-testid="stMetric"] {
+        background: rgba(255, 255, 255, 0.03);
+        border-left: 5px solid #00FFC2;
+        padding: 20px;
+        border-radius: 10px;
+        backdrop-filter: blur(12px);
+        box-shadow: 0 4px 6px rgba(0,0,0,0.2);
+        transition: transform 0.2s;
+    }
+    div[data-testid="stMetric"]:hover {
+        transform: translateY(-5px);
+        border-left-color: #FFFFFF;
+    }
+    
+    /* LEADERBOARD ROWS */
+    .leaderboard-row {
+        background: rgba(255, 255, 255, 0.05);
+        padding: 20px;
+        margin-bottom: 12px;
+        border-radius: 12px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border: 1px solid rgba(255,255,255,0.05);
+    }
+    .rank-1 { border: 2px solid #FFD700; background: linear-gradient(90deg, rgba(255, 215, 0, 0.15), transparent); }
+    .rank-2 { border: 2px solid #C0C0C0; }
+    
+    /* IMPACT BOX */
+    .impact-box {
+        background: linear-gradient(90deg, rgba(0,255,194,0.1), transparent); 
+        border-left: 6px solid #00FFC2; 
+        padding: 25px; 
+        border-radius: 0 15px 15px 0;
+        margin-bottom: 30px;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# ==========================================
+# 3. DATA PROCESSING ENGINE
+# ==========================================
+if 'logged_in' not in st.session_state: st.session_state['logged_in'] = False
+if 'chat_history' not in st.session_state: st.session_state['chat_history'] = []
+
+@st.cache_data
+def load_data():
+    try:
+        df = pd.read_csv("Final_Combined_Energy_Data.csv")
+    except FileNotFoundError:
+        # Robust Dummy Data Generator
+        dates = pd.date_range(start='2025-01-01', periods=1000, freq='5min')
+        df = pd.DataFrame({
+            'timestamp': dates,
+            'machine_id': np.random.choice(['MCH_1', 'MCH_2', 'MCH_3', 'MCH_4', 'MCH_5'], 1000),
+            'shift_type': np.random.choice(['Day', 'Night'], 1000),
+            'production_mode': np.random.choice(['Production', 'Idle', 'Maintenance'], 1000, p=[0.7, 0.2, 0.1]),
+            'voltage_V': np.random.normal(400, 15, 1000),
+            'power_factor': np.random.normal(0.88, 0.05, 1000),
+            'energy_kWh': np.random.normal(12, 3, 1000)
+        })
+        df['Energy_Cost_INR'] = df['energy_kWh'] * 7.5
+        df['Idle_Waste_Cost_INR'] = df.apply(lambda x: x['Energy_Cost_INR'] if x['production_mode'] == 'Idle' else 0, axis=1)
+        df['PF_Penalty_Occurrence'] = df['power_factor'].apply(lambda x: 1 if x < 0.9 else 0)
+        df['PF_Penalty_INR'] = df.apply(lambda x: (0.9 - x['power_factor']) * x['Energy_Cost_INR'] if x['PF_Penalty_Occurrence'] else 0, axis=1)
+    
+    df['timestamp'] = pd.to_datetime(df['timestamp'])
+    return df
+
+# ==========================================
+# 4. AI LOGIC (WITH DIAGRAMS)
+# ==========================================
+def get_ai_response(prompt, context_data):
+    if not ai_model:
+        return f"⚠️ System Error: {ai_status}. Check API Key or Internet Connection."
+    
+    try:
+        sys_prompt = f"""
+        You are an Industrial Energy Consumption Optimization Expert.
+        
+        LIVE SYSTEM DATA:
+        - Total Energy Spend: ₹{context_data['total_cost']:,.0f}
+        - Total Idle Waste: ₹{context_data['idle_waste']:,.0f}
+        - Day Shift Cost: ₹{context_data['day_cost']:,.0f}
+        - Night Shift Cost: ₹{context_data['night_cost']:,.0f}
+        
+        USER QUERY: {prompt}
+        
+        INSTRUCTIONS:
+        1. Answer concisely and professionally.
+        2. VISUALIZATION: If the user asks how to fix something or about a specific component, 
+           you MUST insert a diagram tag in this format: 
+
+[Image of X]
+.
+           Example: "To fix low power factor, install a capacitor bank. "
+        3. Do not generate actual images, just the text tag.
+        """
+        response = ai_model.generate_content(sys_prompt)
+        return response.text
+    except Exception as e:
+        return f"❌ Neural Core Error: {str(e)}"
+
+# ==========================================
+# 5. ACCESS PORTAL (LOGIN)
+# ==========================================
+def login_page():
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        st.markdown("<br><br><br><div class='login-container'>", unsafe_allow_html=True)
+        # UPDATED TITLE HERE
+        st.markdown("<h1 style='text-align: center; color: #00FFC2; font-size: 36px;'>INDUSTRIAL ENERGY OPTIMIZATION</h1>", unsafe_allow_html=True)
+        st.markdown("<p style='text-align: center; color: #888; font-size: 14px;'>INTELLIGENT CONSUMPTION MONITORING</p>", unsafe_allow_html=True)
+        st.markdown("<hr style='border-color: #333;'>", unsafe_allow_html=True)
+        
+        with st.form("login"):
+            uid = st.text_input("OPERATOR ID", placeholder="admin")
+            pwd = st.text_input("ACCESS KEY", type="password", placeholder="•••••")
+            
+            if st.form_submit_button("INITIALIZE SYSTEM", use_container_width=True):
+                if uid == "admin" and pwd == "nexus":
+                    with st.spinner("Authenticating Secure Connection..."):
+                        time.sleep(1.2)
+                        st.session_state['logged_in'] = True
+                        st.rerun()
+                else:
+                    st.error("⛔ ACCESS DENIED: Invalid Credentials")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+# ==========================================
+# 6. MAIN APPLICATION
+# ==========================================
+def main_dashboard():
+    df = load_data()
+    
+    # --- SIDEBAR NAVIGATION ---
+    # UPDATED SIDEBAR TITLE
+    st.sidebar.title("OPTIMIZATION CORE")
+    
+    if ai_model:
+        st.sidebar.success(f"🟢 AI ONLINE: {ai_status}")
+    else:
+        st.sidebar.error(f"🔴 AI OFFLINE: {ai_status}")
+        
+    st.sidebar.markdown("---")
+    
+    page = st.sidebar.radio("ACTIVE MODULE", 
+        ["📊 Executive Dashboard", 
+         "🕒 Shift Analytics", 
+         "🏆 Efficiency Leaderboard", 
+         "🧪 Cost Simulator", 
+         "🛠️ Machine Diagnostics",
+         "🤖 AI Energy Advisor"]) # UPDATED NAME
+    
+    st.sidebar.markdown("---")
+    st.sidebar.subheader("GLOBAL FILTERS")
+    
+    all_machines = df['machine_id'].unique()
+    machines = st.sidebar.multiselect("Machine Scope", all_machines, default=all_machines)
+    
+    all_shifts = df['shift_type'].unique()
+    shifts_scope = st.sidebar.multiselect("Shift Scope", all_shifts, default=all_shifts)
+    
+    if machines and shifts_scope:
+        filtered_df = df[df['machine_id'].isin(machines) & df['shift_type'].isin(shifts_scope)]
+    else:
+        filtered_df = df
+    
+    # --- GLOBAL CALCULATIONS ---
+    total_spend = filtered_df['Energy_Cost_INR'].sum()
+    idle_waste = filtered_df['Idle_Waste_Cost_INR'].sum()
+    pf_penalty = filtered_df['PF_Penalty_INR'].sum()
+    total_savings = idle_waste + pf_penalty
+    savings_pct = (total_savings / total_spend) * 100 if total_spend > 0 else 0
+    
+    day_cost = filtered_df[filtered_df['shift_type'] == 'Day']['Energy_Cost_INR'].sum()
+    night_cost = filtered_df[filtered_df['shift_type'] == 'Night']['Energy_Cost_INR'].sum()
+
+    st.sidebar.divider()
+    if st.sidebar.button("TERMINATE SESSION", use_container_width=True):
+        st.session_state['logged_in'] = False
+        st.rerun()
+
+    # ==========================================
+    # MODULE 1: EXECUTIVE DASHBOARD
+    # ==========================================
+    if page == "📊 Executive Dashboard":
+        st.title("EXECUTIVE IMPACT DASHBOARD")
+        
+        st.markdown(f"""
+        <div class="impact-box">
+            <h4 style="margin:0; color:#888;">OPTIMIZATION FORECAST</h4>
+            <div style="font-size: 56px; font-weight: 800; color: #00FFC2; text-shadow: 0 0 20px rgba(0,255,194,0.3);">
+                ₹ {total_savings:,.0f}
+            </div>
+            <div style="color: #ddd; font-size: 18px;">
+                Total recoverable capital representing <b>{savings_pct:.1f}%</b> of deployment budget.
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("TOTAL DEPLOYMENT", f"₹ {total_spend:,.0f}", help="Total Electricity Bill")
+        k2.metric("IDLE LOSS", f"₹ {idle_waste:,.0f}", delta="-WASTE", delta_color="inverse", help="Money lost to idle machines")
+        k3.metric("PF PENALTIES", f"₹ {pf_penalty:,.0f}", delta="-PENALTY", delta_color="inverse", help="Surcharges for poor power factor")
+        k4.metric("NET EFFICIENCY", f"{100-savings_pct:.1f}%", delta=f"+{savings_pct:.1f}% UPSIDE", help="Current operational efficiency")
+        
+        st.divider()
+        
+        st.subheader("📉 FINANCIAL WATERFALL: THE PATH TO SAVINGS")
+        productive_cost = total_spend - total_savings
+        
+        fig_water = go.Figure(go.Waterfall(
+            orientation = "v",
+            measure = ["relative", "relative", "relative", "total"],
+            x = ["Current Baseline", "Reduce Idle Waste", "Eliminate Penalties", "Optimized Cost"],
+            textposition = "outside",
+            text = [f"₹{total_spend/1000:.1f}k", f"-₹{idle_waste/1000:.1f}k", f"-₹{pf_penalty/1000:.1f}k", f"₹{productive_cost/1000:.1f}k"],
+            y = [total_spend, -idle_waste, -pf_penalty, productive_cost],
+            connector = {"line":{"color":"#666"}},
+            decreasing = {"marker":{"color":"#00FFC2"}},
+            increasing = {"marker":{"color":"#E74C3C"}},
+            totals = {"marker":{"color":"#3498DB"}}
+        ))
+        fig_water.update_layout(
+            paper_bgcolor='rgba(0,0,0,0)', 
+            plot_bgcolor='rgba(0,0,0,0)', 
+            font=dict(color='white'),
+            height=450,
+            showlegend=False
+        )
+        st.plotly_chart(fig_water, use_container_width=True)
+
+    # ==========================================
+    # MODULE 2: SHIFT PERFORMANCE ANALYTICS
+    # ==========================================
+    elif page == "🕒 Shift Analytics":
+        st.title("SHIFT PERFORMANCE ANALYTICS")
+        st.markdown("Deep-dive comparative analysis of **Day vs. Night** operational efficiency.")
+        
+        col_metrics, col_charts = st.columns([1, 3])
+        
+        with col_metrics:
+            st.markdown("### 📊 QUICK STATS")
+            st.metric("Day Shift Cost", f"₹ {day_cost:,.0f}")
+            st.metric("Night Shift Cost", f"₹ {night_cost:,.0f}")
+            
+            diff = night_cost - day_cost
+            status = "HIGHER" if diff > 0 else "LOWER"
+            st.info(f"Night shift is **₹ {abs(diff):,.0f} {status}** than Day shift.")
+        
+        with col_charts:
+            shift_grp = filtered_df.groupby('shift_type').agg({
+                'Energy_Cost_INR': 'sum',
+                'Idle_Waste_Cost_INR': 'sum',
+                'PF_Penalty_INR': 'sum'
+            }).reset_index()
+            
+            shift_melted = shift_grp.melt(id_vars='shift_type', var_name='Metric', value_name='Amount')
+            
+            fig_shift = px.bar(
+                shift_melted, 
+                x='shift_type', 
+                y='Amount', 
+                color='Metric',
+                barmode='group',
+                color_discrete_map={
+                    'Energy_Cost_INR': '#3498DB', 
+                    'Idle_Waste_Cost_INR': '#E74C3C',
+                    'PF_Penalty_INR': '#F39C12'
+                },
+                title="Detailed Cost Breakdown by Shift"
+            )
+            fig_shift.update_layout(paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', font=dict(color='white'))
+            st.plotly_chart(fig_shift, use_container_width=True)
+            
+        st.subheader("🔥 LOAD INTENSITY HEATMAP")
+        heatmap_data = filtered_df.pivot_table(index='machine_id', columns='shift_type', values='power_factor', aggfunc='mean')
+        fig_heat = px.imshow(
+            heatmap_data, 
+            color_continuous_scale='Viridis', 
+            aspect="auto",
+            title="Average Power Factor Efficiency"
+        )
+        fig_heat.update_layout(paper_bgcolor='rgba(0,0,0,0)', font=dict(color='white'))
+        st.plotly_chart(fig_heat, use_container_width=True)
+
+    # ==========================================
+    # MODULE 3: EFFICIENCY LEADERBOARD
+    # ==========================================
+    elif page == "🏆 Efficiency Leaderboard":
+        st.title("SHIFT EFFICIENCY LEAGUE")
+        st.markdown("Gamified operational ranking to drive behavioral optimization.")
+        
+        shift_stats = df.groupby('shift_type').apply(lambda x: pd.Series({
+            'Efficiency': 100 - (x['Idle_Waste_Cost_INR'].sum() / x['Energy_Cost_INR'].sum() * 100),
+            'Money_Saved': x['Energy_Cost_INR'].sum() - x['Idle_Waste_Cost_INR'].sum(),
+            'Total_Waste': x['Idle_Waste_Cost_INR'].sum()
+        })).reset_index().sort_values('Efficiency', ascending=False)
+        
+        col_rankings, col_prizes = st.columns([2, 1])
+        
+        with col_rankings:
+            st.subheader("🔴 LIVE RANKINGS")
+            for i, row in shift_stats.iterrows():
+                rank = i + 1
+                medal = "🥇" if rank == 1 else "🥈"
+                border_class = "rank-1" if rank == 1 else "rank-2"
+                
+                st.markdown(f"""
+                <div class="leaderboard-row {border_class}">
+                    <div style="display:flex; align-items:center; gap:20px;">
+                        <span style="font-size:35px;">{medal}</span>
+                        <div>
+                            <div style="font-size:22px; font-weight:bold; color:white;">{row['shift_type']} Shift</div>
+                            <div style="font-size:12px; color:#aaa;">Rank #{rank}</div>
+                        </div>
+                    </div>
+                    <div style="text-align:right;">
+                        <div style="font-size:26px; color:#00FFC2; font-weight:bold;">{row['Efficiency']:.1f}%</div>
+                        <div style="font-size:12px; color:#aaa;">Efficiency Score</div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+        with col_prizes:
+            st.markdown("""
+            <div style="background: linear-gradient(135deg, #FFD700 0%, #FFA500 100%); padding:30px; border-radius:15px; color:black; text-align:center; box-shadow: 0 0 20px rgba(255, 215, 0, 0.4);">
+                <h2 style="color:black !important; margin:0;">🏆 THE PRIZE</h2>
+                <p style="font-weight:bold;">Monthly Team Bonus</p>
+                <hr style="border-color:black; opacity:0.3;">
+                <p style="font-size:14px;">The winning shift unlocks the "High Performance" bonus tier for the month.</p>
+                <h1 style="color:black !important;">₹ 50,000</h1>
+            </div>
+            """, unsafe_allow_html=True)
+
+    # ==========================================
+    # MODULE 4: COST SIMULATOR
+    # ==========================================
+    elif page == "🧪 Cost Simulator":
+        st.title("STRATEGIC SCENARIO SIMULATOR")
+        st.markdown("Project future savings by adjusting operational parameters.")
+        
+        c_controls, c_results = st.columns([1, 2])
+        
+        with c_controls:
+            st.markdown("### 🎛️ PARAMETERS")
+            st.markdown("---")
+            red_idle = st.slider("Target: Reduce Idle Time by (%)", 0, 100, 50)
+            fix_pf = st.checkbox("Enable Capacitor Banks (Fix PF)", value=True)
+            shift_load = st.checkbox("Shift 20% Load to Night (Save 15%)", value=False)
+            
+        with c_results:
+            saved_idle = idle_waste * (red_idle / 100)
+            saved_penalty = pf_penalty if fix_pf else 0
+            saved_shift = 0
+            if shift_load:
+                saved_shift = (day_cost * 0.20) * 0.15
+            
+            total_sim_savings = saved_idle + saved_penalty + saved_shift
+            new_total_cost = total_spend - total_sim_savings
+            
+            st.markdown(f"""
+            <div style="border: 2px dashed #444; padding: 25px; border-radius: 15px; background: rgba(0,0,0,0.2); margin-bottom:20px;">
+                <h3 style="color:#888; margin-top:0;">PROJECTED ANNUAL SAVINGS</h3>
+                <h1 style="color: #00FFC2; font-size: 50px; margin: 0;">₹ {total_sim_savings:,.0f}</h1>
+                <p style="color: #aaa;">Based on selected parameters</p>
+            </div>
+            """, unsafe_allow_html=True)
+            
+            sim_df = pd.DataFrame({
+                'Scenario': ['Current State', 'Optimized State'],
+                'Cost': [total_spend, new_total_cost]
+            })
+            
+            fig_sim = px.bar(
+                sim_df, 
+                x='Scenario', 
+                y='Cost', 
+                color='Scenario', 
+                color_discrete_map={'Current State':'#E74C3C', 'Optimized State':'#00FFC2'},
+                title="Financial Impact Projection"
+            )
+            fig_sim.update_layout(paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', font=dict(color='white'))
+            st.plotly_chart(fig_sim, use_container_width=True)
+
+    # ==========================================
+    # MODULE 5: MACHINE DIAGNOSTICS
+    # ==========================================
+    elif page == "🛠️ Machine Diagnostics":
+        st.title("LIVE ASSET DIAGNOSTICS")
+        st.markdown("Manual entry tool for spot-checking machine health on the factory floor.")
+        
+        col_form, col_advice = st.columns(2)
+        
+        with col_form:
+            with st.form("health_form"):
+                st.subheader("INPUT READINGS")
+                v_in = st.number_input("Voltage (V)", 350.0, 450.0, 400.0)
+                a_in = st.number_input("Current (A)", 0.0, 200.0, 45.0)
+                pf_in = st.number_input("Power Factor (0.0 - 1.0)", 0.0, 1.0, 0.85)
+                
+                analyze = st.form_submit_button("RUN DIAGNOSTIC PROTOCOL", use_container_width=True)
+                
+        with col_advice:
+            if analyze:
+                st.subheader("DIAGNOSTIC REPORT")
+                
+                if pf_in < 0.90:
+                    st.error(f"🔴 CRITICAL ALERT: Power Factor {pf_in} is non-compliant.")
+                    penalty_rate = (0.90 - pf_in) * 10000 
+                    st.markdown(f"**Financial Implication:** You are losing efficiency at a rate equivalent to **₹ {penalty_rate:.0f}/hr**.")
+                    st.markdown("**Recommendation:** Inspect APFC Panel and Capacitor Banks immediately.")
+                else:
+                    st.success("🟢 SYSTEM NOMINAL: Power Factor is within efficient range.")
+                
+                if not (380 <= v_in <= 420):
+                    st.warning(f"⚠️ VOLTAGE INSTABILITY: {v_in}V is outside standard tolerance (380-420V).")
+                else:
+                    st.info("Voltage levels are stable.")
+
+    # ==========================================
+    # MODULE 6: AI ADVISOR
+    # ==========================================
+    elif page == "🤖 AI Energy Advisor": # UPDATED TITLE
+        st.title("AI ENERGY ADVISOR")
+        st.markdown("""
+        <div style="background: rgba(0, 255, 194, 0.05); padding: 15px; border-radius: 10px; border: 1px solid #00FFC2;">
+            <b>SYSTEM ONLINE.</b> I have access to your live dashboard data.
+            <br>Ask me about optimization strategies, technical fixes, or cost analysis. I can visualize solutions.
+        </div>
+        """, unsafe_allow_html=True)
+        st.divider()
+
+        for msg in st.session_state['chat_history']:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+
+        if prompt := st.chat_input("Ask about optimization strategies (e.g., 'How can I fix the low power factor?')"):
+            st.session_state['chat_history'].append({"role": "user", "content": prompt})
+            with st.chat_message("user"):
+                st.markdown(prompt)
+
+            with st.chat_message("assistant"):
+                with st.spinner("Processing via Neural Core..."):
+                    ctx = {
+                        'total_cost': total_spend,
+                        'idle_waste': idle_waste,
+                        'day_cost': day_cost,
+                        'night_cost': night_cost
+                    }
+                    response = get_ai_response(prompt, ctx)
+                    st.markdown(response)
+                    st.session_state['chat_history'].append({"role": "assistant", "content": response})
+
+# ==========================================
+# 7. EXECUTION CONTROLLER
+# ==========================================
+if st.session_state['logged_in']:
+    main_dashboard()
+else:
+    login_page()
